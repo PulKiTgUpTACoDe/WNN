@@ -33,14 +33,14 @@ class WiSARD:
         self.bleaching = bool(bleaching)
         self.seed = int(seed)
 
+        # Group shuffled bits into fixed-size tuples; drop remainder bits if not divisible.
         self.num_nodes = self.input_bits // self.tuple_size
         usable_bits = self.num_nodes * self.tuple_size
-
-        rng = np.random.default_rng(self.seed)
-        perm = rng.permutation(self.input_bits)
+        perm = np.random.default_rng(self.seed).permutation(self.input_bits)
         self._mapping = perm[:usable_bits].reshape(self.num_nodes, self.tuple_size)
         self._node_indices = np.arange(self.num_nodes, dtype=np.int64)
 
+        # Use a contiguous NumPy table for <= 12-bit tuples; switch to dicts above 12 bits.
         self._use_dense = self.tuple_size <= 12
         if self._use_dense:
             self._ram = np.zeros(
@@ -55,8 +55,17 @@ class WiSARD:
                 for _ in range(self.num_classes)
             ]
 
+    def _validate_X(self, X_bin: np.ndarray) -> np.ndarray:
+        """Ensure binary input array has shape ``(N, input_bits)`` and uint8 dtype."""
+        X_arr = np.asarray(X_bin, dtype=np.uint8)
+        if X_arr.ndim != 2 or X_arr.shape[1] != self.input_bits:
+            raise ValueError(
+                f"Expected X_bin of shape (N, {self.input_bits}), got {X_arr.shape}"
+            )
+        return X_arr
+
     def _compute_addresses_batch(self, X_bin: np.ndarray) -> np.ndarray:
-        """Compute integer RAM addresses via bit-shifts (``<< 1 | bit``), avoiding multiplication."""
+        """Pack bit tuples into integer addresses with bit-shifts (``<< 1 | bit``)."""
         grouped = X_bin[:, self._mapping]
         if self.tuple_size <= 62:
             addrs = np.zeros(grouped.shape[:2], dtype=np.int64)
@@ -92,7 +101,7 @@ class WiSARD:
         return counts
 
     def _score_with_bleaching(self, counts: np.ndarray) -> tuple[list[int], int]:
-        """Compute per-class active-table scores, applying bleaching on ties."""
+        """Count active nodes per class, raising threshold `b` to break ties."""
         b = 1
         prev_scores = (counts >= b).sum(axis=1)
         if not self.bleaching:
@@ -100,13 +109,12 @@ class WiSARD:
 
         while True:
             max_score = int(prev_scores.max())
-            if max_score == 0:
-                break
-            if int((prev_scores == max_score).sum()) == 1:
+            if max_score == 0 or int((prev_scores == max_score).sum()) == 1:
                 break
 
             next_b = b + 1
             next_scores = (counts >= next_b).sum(axis=1)
+            # If raising b clears every class to 0, keep the previous non-zero scores.
             if int(next_scores.max()) == 0:
                 break
 
@@ -117,12 +125,8 @@ class WiSARD:
 
     def fit(self, X_bin: np.ndarray, y: np.ndarray) -> "WiSARD":
         """Train the WiSARD model in a single pass over ``(X_bin, y)``."""
-        X_arr = np.asarray(X_bin, dtype=np.uint8)
+        X_arr = self._validate_X(X_bin)
         y_arr = np.asarray(y, dtype=np.int64)
-        if X_arr.ndim != 2 or X_arr.shape[1] != self.input_bits:
-            raise ValueError(
-                f"Expected X_bin of shape (N, {self.input_bits}), got {X_arr.shape}"
-            )
         if y_arr.ndim != 1 or y_arr.shape[0] != X_arr.shape[0]:
             raise ValueError(
                 f"Expected y of shape ({X_arr.shape[0]},), got {y_arr.shape}"
@@ -142,16 +146,12 @@ class WiSARD:
 
             if self._use_dense:
                 for idx in range(end - start):
-                    cls = int(y_batch[idx])
-                    self._ram[cls, self._node_indices, addrs_batch[idx]] += 1
+                    self._ram[int(y_batch[idx]), self._node_indices, addrs_batch[idx]] += 1
             else:
                 for idx in range(end - start):
-                    cls = int(y_batch[idx])
-                    class_tables = self._sparse_ram[cls]
+                    class_tables = self._sparse_ram[int(y_batch[idx])]
                     for node_idx, addr in enumerate(addrs_batch[idx].tolist()):
-                        class_tables[node_idx][addr] = (
-                            class_tables[node_idx].get(addr, 0) + 1
-                        )
+                        class_tables[node_idx][addr] = class_tables[node_idx].get(addr, 0) + 1
 
         return self
 
@@ -169,12 +169,7 @@ class WiSARD:
 
     def predict(self, X_bin: np.ndarray) -> np.ndarray:
         """Predict class indices for all samples in ``X_bin``."""
-        X_arr = np.asarray(X_bin, dtype=np.uint8)
-        if X_arr.ndim != 2 or X_arr.shape[1] != self.input_bits:
-            raise ValueError(
-                f"Expected X_bin of shape (N, {self.input_bits}), got {X_arr.shape}"
-            )
-
+        X_arr = self._validate_X(X_bin)
         n_samples = X_arr.shape[0]
         preds = np.empty(n_samples, dtype=np.int64)
         batch_size = 1024
@@ -183,8 +178,7 @@ class WiSARD:
             end = min(start + batch_size, n_samples)
             addrs_batch = self._compute_addresses_batch(X_arr[start:end])
             for idx in range(end - start):
-                counts = self._lookup_counts(addrs_batch[idx])
-                scores, _ = self._score_with_bleaching(counts)
+                scores, _ = self._score_with_bleaching(self._lookup_counts(addrs_batch[idx]))
                 preds[start + idx] = int(np.argmax(scores))
 
         return preds

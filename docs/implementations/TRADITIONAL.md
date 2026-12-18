@@ -79,7 +79,7 @@ def load_dataset(
   * `X_train`, `X_test`: `np.float32` of shape `(N, 784)`, scaled to `0.0..1.0`.
   * `y_train`, `y_test`: `np.int64` of shape `(N,)` with labels `0..9`.
   * Applies `limit_train` / `limit_test` deterministically from index `0`.
-* Cache downloaded files under `traditional/.cache/` (or share `prototype/.cache/` if preferred; never commit raw dataset files or `__pycache__/`). Use a network timeout (e.g. `timeout=20`) when downloading.
+* Share cached dataset files under `data/mnist/` at the repository root (never commit raw dataset files or `__pycache__/`). Use a network timeout (e.g. `timeout=20`) when downloading.
 
 ### 4.2 `src/traditional_nn/cnn.py`
 

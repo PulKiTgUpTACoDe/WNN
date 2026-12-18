@@ -86,7 +86,7 @@ def load_dataset(
   * `X_train`, `X_test`: `np.float32` 2D arrays of shape `(num_samples, num_features)`, scaled to **`0.0 .. 1.0`** (for MNIST: `num_features = 784`, pixel values divided by `255.0`, `num_classes = 10`).
   * `y_train`, `y_test`: `np.int64` 1D arrays with labels `0 .. num_classes - 1`.
   * If `limit_train` or `limit_test` is set, take the first `limit_train` / `limit_test` samples.
-* Store downloaded dataset files inside `prototype/.cache/` (never commit raw dataset files or `__pycache__/`). Use a network timeout (e.g. `timeout=20`) when downloading.
+* Store downloaded dataset files inside `data/mnist/` at the repository root (never commit raw dataset files or `__pycache__/`). Use a network timeout (e.g. `timeout=20`) when downloading.
 
 ### 4.2 `src/encoding.py`
 
