@@ -85,7 +85,7 @@ def load_dataset(
   * `X_train`, `X_test`: `np.float32` 2D arrays of shape `(num_samples, num_features)`, scaled to **`0.0 .. 1.0`** (for MNIST: `num_features = 784`, pixel values divided by `255.0`, `num_classes = 10`).
   * `y_train`, `y_test`: `np.int64` 1D arrays with labels `0 .. num_classes - 1`.
   * If `limit_train` or `limit_test` is set, take the first `limit_train` / `limit_test` samples.
-* Store downloaded dataset files inside `prototype/.cache/` (never commit raw dataset files).
+* Store downloaded dataset files inside `prototype/.cache/` (never commit raw dataset files or `__pycache__/`). Use a network timeout (e.g. `timeout=20`) when downloading.
 
 ### 4.2 `src/wnn_proto/encoding.py`
 
@@ -129,19 +129,80 @@ class WiSARD:
 * **Table Storage:**
   * For `tuple_size <= 12`: store a NumPy array of shape `(num_classes, num_nodes, 2 ** tuple_size)` with dtype `np.uint16` (or `np.int32`).
   * For `tuple_size > 12`: store a Python `dict` per lookup table so we do not allocate mostly empty multi-megabyte tables.
-* **`fit(X_bin, y)`:** Loop once over all training samples and add `1` to the addressed slots of class `y[i]`. Return `self`.
+* **`fit(X_bin, y)`:** Validate `0 <= y < num_classes`, loop once over all training samples, and add `1` to the addressed slots of class `y[i]`. Return `self`.
 * **`predict_scores(x_bin)`:** For one 1D sample `x_bin`, return `(scores, used_b)` where `scores` is a `list[int]` of length `num_classes` (active table count per class) and `used_b` is the final threshold `b` used.
 * **`predict(X_bin)`:** Return a 1D `np.int64` array of predicted class indices for all samples in `X_bin`.
 * **`memory_bytes()`:** Return the total bytes used by the lookup tables (`ram.nbytes` for NumPy arrays, or estimated entry bytes for dicts).
+* **Address Packing:** Convert bit groups to integer addresses using bit-shifts (`<< 1 | bit`), avoiding multiplication.
 
 ### 4.4 `prototype/main.py`
 
-Run experiments from the command line, supporting at least:
-* Choosing encoding (`threshold` or `thermometer`) and `thermometer_bits`
-* Choosing `tuple_size` (or sweeping several sizes like `4, 8, 12`)
-* Toggling `bleaching` on/off
-* Optional sample limits (`--limit-train`, `--limit-test`) for fast test runs
-* Printing: accuracy, macro F1, training time, inference time per sample, lookup-table memory size, and optional single-sample active-table counts per class.
+Import directly from `wnn_proto` by adding `prototype/src` to `sys.path` (do not import `src.wnn_proto`, which can collide with an installed `src` package):
+
+```python
+SRC_DIR = Path(__file__).resolve().parent / "src"
+if str(SRC_DIR) not in sys.path:
+    sys.path.insert(0, str(SRC_DIR))
+from wnn_proto import WiSARD, encode_binary, load_dataset
+```
+
+Run experiments from the command line, supporting:
+* `--dataset` (`mnist` default, `uci-har`)
+* `--encoding` (`threshold` or `thermometer`, default `thermometer`), `--threshold` (default `0.5`), `--thermometer-bits` (default `8`)
+* `--tuple-sizes` (one or more integers, e.g. `--tuple-sizes 4 8 12`, default `[8]`)
+* `--bleaching` / `--no-bleaching` (`BooleanOptionalAction`, default `True`)
+* `--limit-train`, `--limit-test`, `--seed` (default `42`)
+* `--sample-index` (default `0`, `-1` to skip)
+* `--output-json` (optional file path to save structured run results)
+
+#### Standard Output Format (Shared with `traditional/`)
+
+```text
+Loading dataset 'mnist'...
+Loaded 60,000 train samples, 10,000 test samples (784 features, 10 classes).
+Encoded with 'thermometer' -> 6,272 bits/sample in 2.746s.
+
+============================================================
+Model                 : WiSARD (tuple_size=8, nodes=784, bleaching=True, seed=42)
+Accuracy              : 82.69%
+Macro F1              : 0.8308
+Training time         : 14.462s
+Prediction time       : 6.112s (0.6112 ms/sample)
+Model memory          : 3.83 MB (4,014,080 B)
+
+Sample #0 breakdown (true=7, pred=7, used_b=1):
+  Class 0:  761 / 784
+  ...
+  Class 7:  784 / 784 <--
+```
+
+#### Shared JSON Schema (`--output-json <path>`)
+Write a JSON list of run objects (one object per `tuple_size`), using these exact keys:
+
+```json
+[
+  {
+    "model": "WiSARD",
+    "dataset": "mnist",
+    "train_samples": 60000,
+    "test_samples": 10000,
+    "accuracy": 0.8269,
+    "macro_f1": 0.8308,
+    "train_seconds": 14.462,
+    "predict_seconds": 6.112,
+    "ms_per_sample": 0.6112,
+    "memory_bytes": 4014080,
+    "config": {
+      "encoding": "thermometer",
+      "thermometer_bits": 8,
+      "tuple_size": 8,
+      "num_nodes": 784,
+      "bleaching": true,
+      "seed": 42
+    }
+  }
+]
+```
 
 ---
 
