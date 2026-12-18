@@ -1,0 +1,177 @@
+from __future__ import annotations
+import sys
+import numpy as np
+
+
+class WiSARD:
+    def __init__(
+        self,
+        num_classes: int,
+        input_bits: int,
+        tuple_size: int = 8,
+        bleaching: bool = True,
+        seed: int = 42,
+    ) -> None:
+        if num_classes < 1:
+            raise ValueError(f"num_classes must be >= 1, got {num_classes}")
+        if tuple_size < 1:
+            raise ValueError(f"tuple_size must be >= 1, got {tuple_size}")
+        if input_bits < tuple_size:
+            raise ValueError(
+                f"input_bits ({input_bits}) must be >= tuple_size ({tuple_size})"
+            )
+
+        self.num_classes = int(num_classes)
+        self.input_bits = int(input_bits)
+        self.tuple_size = int(tuple_size)
+        self.bleaching = bool(bleaching)
+        self.seed = int(seed)
+
+        self.num_nodes = self.input_bits // self.tuple_size
+        usable_bits = self.num_nodes * self.tuple_size
+
+        rng = np.random.default_rng(self.seed)
+        perm = rng.permutation(self.input_bits)
+        self._mapping = perm[:usable_bits].reshape(self.num_nodes, self.tuple_size)
+        self._node_indices = np.arange(self.num_nodes, dtype=np.int64)
+        self._weights = np.left_shift(
+            np.int64(1),
+            np.arange(self.tuple_size - 1, -1, -1, dtype=np.int64),
+        )
+
+        self._use_dense = self.tuple_size <= 12
+        if self._use_dense:
+            self._ram = np.zeros(
+                (self.num_classes, self.num_nodes, 1 << self.tuple_size),
+                dtype=np.uint16,
+            )
+            self._sparse_ram: list[list[dict[int, int]]] = []
+        else:
+            self._ram = np.empty((0,), dtype=np.uint16)
+            self._sparse_ram = [
+                [{} for _ in range(self.num_nodes)]
+                for _ in range(self.num_classes)
+            ]
+
+    def _compute_addresses_batch(self, X_bin: np.ndarray) -> np.ndarray:
+        """Compute integer RAM addresses of shape ``(batch, num_nodes)``."""
+        grouped = X_bin[:, self._mapping].astype(np.int64, copy=False)
+        return grouped @ self._weights
+
+    def _lookup_counts(self, addrs: np.ndarray) -> np.ndarray:
+        """Fetch stored counts of shape ``(num_classes, num_nodes)`` for one sample."""
+        if self._use_dense:
+            return self._ram[:, self._node_indices, addrs]
+
+        counts = np.zeros((self.num_classes, self.num_nodes), dtype=np.int32)
+        addr_list = addrs.tolist()
+        for c in range(self.num_classes):
+            class_tables = self._sparse_ram[c]
+            for node_idx, addr in enumerate(addr_list):
+                counts[c, node_idx] = class_tables[node_idx].get(addr, 0)
+        return counts
+
+    def _score_with_bleaching(self, counts: np.ndarray) -> tuple[list[int], int]:
+        """Compute per-class active-table scores, applying bleaching on ties."""
+        b = 1
+        prev_scores = (counts >= b).sum(axis=1)
+        if not self.bleaching:
+            return prev_scores.tolist(), b
+
+        while True:
+            max_score = int(prev_scores.max())
+            if max_score == 0:
+                break
+            if int((prev_scores == max_score).sum()) == 1:
+                break
+
+            next_b = b + 1
+            next_scores = (counts >= next_b).sum(axis=1)
+            if int(next_scores.max()) == 0:
+                break
+
+            prev_scores = next_scores
+            b = next_b
+
+        return prev_scores.tolist(), b
+
+    def fit(self, X_bin: np.ndarray, y: np.ndarray) -> "WiSARD":
+        """Train the WiSARD model in a single pass over ``(X_bin, y)``."""
+        X_arr = np.asarray(X_bin, dtype=np.uint8)
+        y_arr = np.asarray(y, dtype=np.int64)
+        if X_arr.ndim != 2 or X_arr.shape[1] != self.input_bits:
+            raise ValueError(
+                f"Expected X_bin of shape (N, {self.input_bits}), got {X_arr.shape}"
+            )
+        if y_arr.ndim != 1 or y_arr.shape[0] != X_arr.shape[0]:
+            raise ValueError(
+                f"Expected y of shape ({X_arr.shape[0]},), got {y_arr.shape}"
+            )
+
+        batch_size = 1024
+        n_samples = X_arr.shape[0]
+        for start in range(0, n_samples, batch_size):
+            end = min(start + batch_size, n_samples)
+            addrs_batch = self._compute_addresses_batch(X_arr[start:end])
+            y_batch = y_arr[start:end]
+
+            if self._use_dense:
+                for idx in range(end - start):
+                    cls = int(y_batch[idx])
+                    self._ram[cls, self._node_indices, addrs_batch[idx]] += 1
+            else:
+                for idx in range(end - start):
+                    cls = int(y_batch[idx])
+                    class_tables = self._sparse_ram[cls]
+                    for node_idx, addr in enumerate(addrs_batch[idx].tolist()):
+                        class_tables[node_idx][addr] = (
+                            class_tables[node_idx].get(addr, 0) + 1
+                        )
+
+        return self
+
+    def predict_scores(self, x_bin: np.ndarray) -> tuple[list[int], int]:
+        """Return ``(scores, used_b)`` for a single 1D binary sample."""
+        x_arr = np.asarray(x_bin, dtype=np.uint8)
+        if x_arr.ndim != 1 or x_arr.shape[0] != self.input_bits:
+            raise ValueError(
+                f"Expected 1D sample of length {self.input_bits}, got shape {x_arr.shape}"
+            )
+
+        addrs = self._compute_addresses_batch(x_arr[None, :])[0]
+        counts = self._lookup_counts(addrs)
+        return self._score_with_bleaching(counts)
+
+    def predict(self, X_bin: np.ndarray) -> np.ndarray:
+        """Predict class indices for all samples in ``X_bin``."""
+        X_arr = np.asarray(X_bin, dtype=np.uint8)
+        if X_arr.ndim != 2 or X_arr.shape[1] != self.input_bits:
+            raise ValueError(
+                f"Expected X_bin of shape (N, {self.input_bits}), got {X_arr.shape}"
+            )
+
+        n_samples = X_arr.shape[0]
+        preds = np.empty(n_samples, dtype=np.int64)
+        batch_size = 1024
+
+        for start in range(0, n_samples, batch_size):
+            end = min(start + batch_size, n_samples)
+            addrs_batch = self._compute_addresses_batch(X_arr[start:end])
+            for idx in range(end - start):
+                counts = self._lookup_counts(addrs_batch[idx])
+                scores, _ = self._score_with_bleaching(counts)
+                preds[start + idx] = int(np.argmax(scores))
+
+        return preds
+
+    def memory_bytes(self) -> int:
+        """Return total bytes used by the lookup tables."""
+        if self._use_dense:
+            return int(self._ram.nbytes)
+
+        # Estimate Python dict container + ~72 bytes per (int key, int value) entry.
+        return sum(
+            sys.getsizeof(tbl) + len(tbl) * 72
+            for class_tables in self._sparse_ram
+            for tbl in class_tables
+        )
