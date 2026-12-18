@@ -31,11 +31,10 @@ prototype/
 ├── main.py                  # Entry point: runs training, testing, and prints results
 ├── requirements.txt         # Minimal packages (e.g. numpy)
 └── src/
-    └── wnn_proto/
-        ├── __init__.py
-        ├── data.py          # Loads and normalizes the dataset
-        ├── encoding.py      # Converts numbers into 0/1 bit arrays
-        └── wisard.py        # The WiSARD model (training, prediction, memory size)
+    ├── __init__.py
+    ├── data.py              # Loads and normalizes the dataset
+    ├── encoding.py          # Converts numbers into 0/1 bit arrays
+    └── wisard.py            # The WiSARD model (training, prediction, memory size)
 ```
 
 ---
@@ -70,7 +69,9 @@ A standard neural network stores decimal weights and multiplies inputs by weight
 
 Keep these function/class names and data formats exact so all files fit cleanly into `prototype/main.py`:
 
-### 4.1 `src/wnn_proto/data.py`
+### 4.1 `src/data.py`
+
+Use the exact same contract across modules:
 
 ```python
 def load_dataset(
@@ -87,7 +88,7 @@ def load_dataset(
   * If `limit_train` or `limit_test` is set, take the first `limit_train` / `limit_test` samples.
 * Store downloaded dataset files inside `prototype/.cache/` (never commit raw dataset files or `__pycache__/`). Use a network timeout (e.g. `timeout=20`) when downloading.
 
-### 4.2 `src/wnn_proto/encoding.py`
+### 4.2 `src/encoding.py`
 
 ```python
 def encode_binary(
@@ -103,7 +104,7 @@ def encode_binary(
   * **`method == "threshold"`:** `total_bits = num_features`. Value becomes `1` if `>= threshold`, else `0`.
   * **`method == "thermometer"`:** `total_bits = num_features * thermometer_bits`. For each value `v` clipped to `[0.0, 1.0]`, compute `filled = floor(v * thermometer_bits)`. Set the first `filled` bits to `1` and the rest to `0`. Flatten all features per sample into one row.
 
-### 4.3 `src/wnn_proto/wisard.py`
+### 4.3 `src/wisard.py`
 
 ```python
 class WiSARD:
@@ -137,13 +138,15 @@ class WiSARD:
 
 ### 4.4 `prototype/main.py`
 
-Import directly from `wnn_proto` by adding `prototype/src` to `sys.path` (do not import `src.wnn_proto`, which can collide with an installed `src` package):
+Import directly from `prototype/src` by adding `prototype/src` to `sys.path` (do not import `src.*`, which can collide with an installed `src` package):
 
 ```python
 SRC_DIR = Path(__file__).resolve().parent / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
-from wnn_proto import WiSARD, encode_binary, load_dataset
+from data import load_dataset
+from encoding import encode_binary
+from wisard import WiSARD
 ```
 
 Run experiments from the command line, supporting:

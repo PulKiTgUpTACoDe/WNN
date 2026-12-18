@@ -9,7 +9,9 @@ from pathlib import Path
 
 import numpy as np
 
-from src.wnn_proto import WiSARD, encode_binary, load_dataset
+from src.data import load_dataset  
+from src.encoding import encode_binary  
+from src.wisard import WiSARD 
 
 
 def compute_macro_f1(y_true: np.ndarray, y_pred: np.ndarray, num_classes: int) -> float:

@@ -1,4 +1,4 @@
-"""Core package for the Weightless Neural Network (WiSARD) Python prototype."""
+"""Core modules for the Weightless Neural Network (WiSARD) Python prototype."""
 
 from .data import load_dataset
 from .encoding import encode_binary

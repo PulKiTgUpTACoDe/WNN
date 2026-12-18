@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import gzip
+import shutil
 import struct
 import urllib.request
 from pathlib import Path
@@ -21,16 +22,18 @@ _MNIST_FILES = {
     "test_labels": "t10k-labels-idx1-ubyte.gz",
 }
 
+_DOWNLOAD_TIMEOUT_SECONDS = 20
+
 
 def _cache_dir() -> Path:
     """Return the `prototype/.cache/` directory, creating it if needed."""
-    cache_path = Path(__file__).resolve().parents[2] / ".cache"
+    cache_path = Path(__file__).resolve().parents[1] / ".cache"
     cache_path.mkdir(parents=True, exist_ok=True)
     return cache_path
 
 
 def _download_mnist_file(filename: str, dest_dir: Path) -> Path:
-    """Download a gzipped MNIST IDX file if not already cached."""
+    """Download a gzipped MNIST IDX file with a timeout if not already cached."""
     dest_path = dest_dir / filename
     if dest_path.exists() and dest_path.stat().st_size > 0:
         return dest_path
@@ -40,7 +43,9 @@ def _download_mnist_file(filename: str, dest_dir: Path) -> Path:
         url = f"{base_url}{filename}"
         tmp_path = dest_path.with_suffix(dest_path.suffix + ".tmp")
         try:
-            urllib.request.urlretrieve(url, tmp_path)
+            with urllib.request.urlopen(url, timeout=_DOWNLOAD_TIMEOUT_SECONDS) as resp:
+                with tmp_path.open("wb") as out_file:
+                    shutil.copyfileobj(resp, out_file)
             tmp_path.replace(dest_path)
             return dest_path
         except Exception as exc:  # noqa: BLE001

@@ -65,7 +65,7 @@ Keep the network compact and standard:
 
 ### 4.1 `src/traditional_nn/data.py`
 
-Use the exact same contract as `prototype/src/wnn_proto/data.py`:
+Use the exact same contract as `prototype/src/data.py`:
 
 ```python
 def load_dataset(

@@ -1,9 +1,15 @@
+"""Pure Python + NumPy implementation of the WiSARD Weightless Neural Network."""
+
 from __future__ import annotations
+
 import sys
+
 import numpy as np
 
 
 class WiSARD:
+    """WiSARD classifier using RAM-node lookup tables and bleaching."""
+
     def __init__(
         self,
         num_classes: int,
@@ -34,10 +40,6 @@ class WiSARD:
         perm = rng.permutation(self.input_bits)
         self._mapping = perm[:usable_bits].reshape(self.num_nodes, self.tuple_size)
         self._node_indices = np.arange(self.num_nodes, dtype=np.int64)
-        self._weights = np.left_shift(
-            np.int64(1),
-            np.arange(self.tuple_size - 1, -1, -1, dtype=np.int64),
-        )
 
         self._use_dense = self.tuple_size <= 12
         if self._use_dense:
@@ -54,9 +56,27 @@ class WiSARD:
             ]
 
     def _compute_addresses_batch(self, X_bin: np.ndarray) -> np.ndarray:
-        """Compute integer RAM addresses of shape ``(batch, num_nodes)``."""
-        grouped = X_bin[:, self._mapping].astype(np.int64, copy=False)
-        return grouped @ self._weights
+        """Compute integer RAM addresses via bit-shifts (``<< 1 | bit``), avoiding multiplication."""
+        grouped = X_bin[:, self._mapping]
+        if self.tuple_size <= 62:
+            addrs = np.zeros(grouped.shape[:2], dtype=np.int64)
+            for bit_col in range(self.tuple_size):
+                addrs = np.bitwise_or(
+                    np.left_shift(addrs, 1),
+                    grouped[:, :, bit_col].astype(np.int64),
+                )
+            return addrs
+
+        # Fallback for > 62-bit tuples using arbitrary-precision Python ints.
+        batch_size = grouped.shape[0]
+        addrs = np.empty((batch_size, self.num_nodes), dtype=object)
+        for i in range(batch_size):
+            for node_idx in range(self.num_nodes):
+                val = 0
+                for bit in grouped[i, node_idx].tolist():
+                    val = (val << 1) | int(bit)
+                addrs[i, node_idx] = val
+        return addrs
 
     def _lookup_counts(self, addrs: np.ndarray) -> np.ndarray:
         """Fetch stored counts of shape ``(num_classes, num_nodes)`` for one sample."""
@@ -106,6 +126,11 @@ class WiSARD:
         if y_arr.ndim != 1 or y_arr.shape[0] != X_arr.shape[0]:
             raise ValueError(
                 f"Expected y of shape ({X_arr.shape[0]},), got {y_arr.shape}"
+            )
+        if y_arr.size > 0 and (int(y_arr.min()) < 0 or int(y_arr.max()) >= self.num_classes):
+            raise ValueError(
+                f"Labels in y must be in [0, {self.num_classes - 1}], "
+                f"got range [{int(y_arr.min())}, {int(y_arr.max())}]"
             )
 
         batch_size = 1024
