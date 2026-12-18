@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 import time
 from pathlib import Path
@@ -100,6 +101,12 @@ def parse_args() -> argparse.Namespace:
         default=0,
         help="Test sample index to print per-class active-table breakdown (-1 to skip).",
     )
+    parser.add_argument(
+        "--output-json",
+        type=str,
+        default=None,
+        help="Optional file path to save structured run results as JSON.",
+    )
     return parser.parse_args()
 
 
@@ -137,11 +144,9 @@ def main() -> None:
         f"in {enc_time:.3f}s."
     )
 
+    results: list[dict[str, object]] = []
+
     for tuple_size in args.tuple_sizes:
-        print("\n" + "=" * 60)
-        print(
-            f"WiSARD | tuple_size={tuple_size} | bleaching={args.bleaching} | seed={args.seed}"
-        )
         model = WiSARD(
             num_classes=num_classes,
             input_bits=input_bits,
@@ -149,7 +154,6 @@ def main() -> None:
             bleaching=args.bleaching,
             seed=args.seed,
         )
-        print(f"Nodes per class: {model.num_nodes:,}")
 
         t_train_start = time.perf_counter()
         model.fit(X_train_bin, y_train)
@@ -164,11 +168,17 @@ def main() -> None:
         ms_per_sample = (pred_time / len(X_test_bin)) * 1000.0 if len(X_test_bin) > 0 else 0.0
         mem_bytes = model.memory_bytes()
 
+        print("\n" + "=" * 60)
+        print(
+            f"Model                 : WiSARD "
+            f"(tuple_size={tuple_size}, nodes={model.num_nodes}, "
+            f"bleaching={args.bleaching}, seed={args.seed})"
+        )
         print(f"Accuracy              : {accuracy * 100:.2f}%")
         print(f"Macro F1              : {macro_f1:.4f}")
         print(f"Training time         : {train_time:.3f}s")
         print(f"Prediction time       : {pred_time:.3f}s ({ms_per_sample:.4f} ms/sample)")
-        print(f"Lookup-table memory   : {format_bytes(mem_bytes)}")
+        print(f"Model memory          : {format_bytes(mem_bytes)}")
 
         if args.sample_index >= 0 and len(X_test_bin) > 0:
             idx = min(args.sample_index, len(X_test_bin) - 1)
@@ -180,6 +190,39 @@ def main() -> None:
             for cls, score in enumerate(scores):
                 marker = " <--" if cls == pred_cls else ""
                 print(f"  Class {cls}: {score:>4d} / {model.num_nodes}{marker}")
+
+        config: dict[str, object] = {
+            "encoding": args.encoding,
+            "thermometer_bits": args.thermometer_bits if args.encoding == "thermometer" else None,
+            "tuple_size": tuple_size,
+            "num_nodes": model.num_nodes,
+            "bleaching": args.bleaching,
+            "seed": args.seed,
+        }
+        if args.encoding == "threshold":
+            config["threshold"] = args.threshold
+
+        results.append(
+            {
+                "model": "WiSARD",
+                "dataset": args.dataset,
+                "train_samples": int(len(X_train)),
+                "test_samples": int(len(X_test)),
+                "accuracy": round(accuracy, 6),
+                "macro_f1": round(macro_f1, 6),
+                "train_seconds": round(train_time, 3),
+                "predict_seconds": round(pred_time, 3),
+                "ms_per_sample": round(ms_per_sample, 4),
+                "memory_bytes": int(mem_bytes),
+                "config": config,
+            }
+        )
+
+    if args.output_json:
+        out_path = Path(args.output_json)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(json.dumps(results, indent=2) + "\n", encoding="utf-8")
+        print(f"\nSaved JSON results to {out_path}")
 
 
 if __name__ == "__main__":
