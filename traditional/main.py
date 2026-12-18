@@ -47,7 +47,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--epochs",
         type=int,
-        default=5,
+        default=10,
         help="Number of training epochs (default: 5).",
     )
     parser.add_argument(
